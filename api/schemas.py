@@ -1,10 +1,9 @@
 """
 SmartTrip AI - API Schemas
 Request/response models for all endpoints.
-Mirrors the architecture doc's API contract exactly.
 """
 
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from typing import List, Optional, Dict, Any
 from datetime import date
 
@@ -18,11 +17,10 @@ class OptimizeRequest:
     """POST /api/optimize input"""
     start_latitude: float
     start_longitude: float
-    date: str                           # ISO format: "2025-07-15"
-    attraction_ids: List[str]           # List of UUID strings
-    preference_mode: str = "balanced"   # comfort | fastest | balanced
-    start_hour: int = 9                 # Hour to start (0-23)
-    travel_mode: str = "driving"        # driving | walking
+    date: str                               # ISO format: "2025-07-15"
+    attraction_ids: List[str]               # List of UUID strings
+    start_hour: int = 9                     # Hour to start (0-23)
+    start_location_label: str = ""          # Human label for starting point (e.g. "Hotel Ritz")
 
     def validate(self) -> Optional[str]:
         """Returns error message if invalid, None if valid."""
@@ -34,10 +32,6 @@ class OptimizeRequest:
             return "attraction_ids must not be empty"
         if len(self.attraction_ids) > 7:
             return "Maximum 7 attractions per itinerary"
-        if self.preference_mode not in ("comfort", "fastest", "balanced"):
-            return "preference_mode must be comfort, fastest, or balanced"
-        if self.travel_mode not in ("driving", "walking"):
-            return "travel_mode must be driving or walking"
         if not (0 <= self.start_hour <= 23):
             return "start_hour must be between 0 and 23"
         try:
@@ -61,6 +55,10 @@ class LegResponse:
     visit_end: str                  # HH:MM
     visit_duration_min: int
     impact_score: Dict[str, Any]
+    crowd_level: str
+    comfort_level: str
+    traffic_burden: str
+    note: str
 
 
 @dataclass
@@ -79,6 +77,13 @@ class OptimizeResponse:
     permutations_evaluated: int
     computation_time_ms: float
     explanation: str
+    # Enriched output
+    stress_score: float
+    stress_label: str
+    stress_summary: str
+    why_this_route: List[str]
+    trip_summary: Dict[str, Any]
+    overall_transport_recommendation: Dict[str, Any]
     error: Optional[str] = None
 
 
@@ -194,4 +199,5 @@ class ErrorResponse:
 
 def to_dict(obj) -> dict:
     """Convert dataclass to dict."""
+    from dataclasses import asdict
     return asdict(obj)

@@ -56,6 +56,48 @@ DETOUR_FACTORS = {
 # Walking speed (km/h) — uniform across cities
 WALKING_SPEED_KMH = 4.5
 
+# ── Multi-Modal Cost Data ─────────────────────────────────────────────────────
+
+# Taxi rates per city (Spain official fare tables, 2024)
+TAXI_RATES = {
+    "madrid":        {"base": 2.40, "per_km": 1.10, "per_min": 0.21, "min_fare": 6.70},
+    "barcelona":     {"base": 2.15, "per_km": 1.18, "per_min": 0.23, "min_fare": 7.50},
+    "seville":       {"base": 1.66, "per_km": 1.00, "per_min": 0.18, "min_fare": 4.90},
+    "valencia":      {"base": 1.92, "per_km": 1.05, "per_min": 0.20, "min_fare": 5.50},
+    "bilbao":        {"base": 2.20, "per_km": 1.08, "per_min": 0.19, "min_fare": 5.80},
+    "granada":       {"base": 1.50, "per_km": 0.98, "per_min": 0.17, "min_fare": 4.50},
+    "malaga":        {"base": 1.75, "per_km": 1.02, "per_min": 0.18, "min_fare": 5.00},
+    "toledo":        {"base": 1.55, "per_km": 0.95, "per_min": 0.17, "min_fare": 4.30},
+    "salamanca":     {"base": 1.60, "per_km": 0.97, "per_min": 0.17, "min_fare": 4.40},
+    "san sebastian": {"base": 2.10, "per_km": 1.10, "per_min": 0.20, "min_fare": 5.60},
+    "cordoba":       {"base": 1.52, "per_km": 0.96, "per_min": 0.17, "min_fare": 4.20},
+    "palma":         {"base": 1.80, "per_km": 1.05, "per_min": 0.18, "min_fare": 5.20},
+    "zaragoza":      {"base": 1.85, "per_km": 1.03, "per_min": 0.19, "min_fare": 5.30},
+}
+
+# Public transit fares + speed info per city (2024)
+TRANSIT_FARES = {
+    "madrid":        {"single": 1.50, "day_pass": 8.40,  "transit_types": ["metro", "bus"], "avg_speed_kmh": 28},
+    "barcelona":     {"single": 2.40, "day_pass": 11.35, "transit_types": ["metro", "bus", "tram"], "avg_speed_kmh": 25},
+    "seville":       {"single": 1.40, "day_pass": 5.00,  "transit_types": ["bus", "metro"], "avg_speed_kmh": 22},
+    "valencia":      {"single": 1.50, "day_pass": 4.00,  "transit_types": ["metro", "bus", "tram"], "avg_speed_kmh": 24},
+    "bilbao":        {"single": 1.60, "day_pass": 6.00,  "transit_types": ["metro", "bus"], "avg_speed_kmh": 26},
+    "granada":       {"single": 1.40, "day_pass": 4.50,  "transit_types": ["bus"], "avg_speed_kmh": 18},
+    "malaga":        {"single": 1.35, "day_pass": 4.50,  "transit_types": ["bus"], "avg_speed_kmh": 20},
+    "toledo":        {"single": 1.30, "day_pass": 4.00,  "transit_types": ["bus"], "avg_speed_kmh": 16},
+    "salamanca":     {"single": 1.30, "day_pass": 4.00,  "transit_types": ["bus"], "avg_speed_kmh": 17},
+    "san sebastian": {"single": 1.65, "day_pass": 5.50,  "transit_types": ["bus"], "avg_speed_kmh": 20},
+    "cordoba":       {"single": 1.30, "day_pass": 4.00,  "transit_types": ["bus"], "avg_speed_kmh": 17},
+    "palma":         {"single": 1.50, "day_pass": 5.00,  "transit_types": ["bus"], "avg_speed_kmh": 20},
+    "zaragoza":      {"single": 1.35, "day_pass": 4.60,  "transit_types": ["bus", "tram"], "avg_speed_kmh": 22},
+}
+
+# Fuel cost estimate (€/km, average petrol car in Spain 2024)
+FUEL_COST_PER_KM = 0.14
+
+# Cities with good metro network for transit recommendation
+_METRO_CITIES = {"madrid", "barcelona", "bilbao", "valencia", "seville"}
+
 
 def estimate_travel_time(
     origin_lat: float, origin_lon: float,
@@ -268,3 +310,168 @@ def estimate_travel_matrix(
             dist_matrix[i][j] = result["distance_km"]
 
     return {"time": time_matrix, "distance": dist_matrix, "source": "static_matrix"}
+
+
+# ── Multi-Modal Transport Comparison ─────────────────────────────────────────
+
+def estimate_all_transport_modes(
+    origin_lat: float, origin_lon: float,
+    dest_lat: float, dest_lon: float,
+    city: str,
+    hour: int,
+    day_type: str = "weekday",
+    month: int = 6,
+    navitia_client=None,
+) -> dict:
+    """
+    Compute time and cost for all available transport modes for a single leg.
+
+    Returns:
+        {
+            "options": [...],            # list of 4 mode dicts
+            "recommended_mode": str,
+            "recommended_label": str,
+            "recommendation_reason": str,
+        }
+    """
+    city_l = city.lower()
+    straight_km = haversine_km(origin_lat, origin_lon, dest_lat, dest_lon)
+    detour = DETOUR_FACTORS.get(city_l, 1.40)
+    road_km = max(straight_km * detour, 0.15)
+
+    options = []
+
+    # ── 1. Walking ────────────────────────────────────────────────────────────
+    walk_road_km = max(straight_km * 1.20, 0.10)
+    walk_min = round((walk_road_km / WALKING_SPEED_KMH) * 60, 1)
+    options.append({
+        "mode": "walking",
+        "label": "Walk",
+        "icon": "\U0001f6b6",
+        "duration_minutes": walk_min,
+        "cost_eur": 0.0,
+        "cost_label": "Free",
+        "distance_km": round(walk_road_km, 2),
+        "available": True,
+        "notes": "Best for short distances under 1.5 km",
+    })
+
+    # ── 2. Own Car (ORS driving or Haversine) ─────────────────────────────────
+    driving = estimate_travel_time(
+        origin_lat, origin_lon, dest_lat, dest_lon,
+        city, hour, day_type, month, "driving",
+    )
+    drive_min = driving["duration_minutes"]
+    drive_dist = driving["distance_km"]
+    fuel_cost = round(drive_dist * FUEL_COST_PER_KM, 2)
+    options.append({
+        "mode": "driving",
+        "label": "Own Car",
+        "icon": "\U0001f697",
+        "duration_minutes": round(drive_min, 1),
+        "cost_eur": fuel_cost,
+        "cost_label": f"~\u20ac{fuel_cost:.2f} fuel",
+        "distance_km": round(drive_dist, 2),
+        "traffic_index": driving.get("traffic_index", 0),
+        "available": True,
+        "notes": "Parking ~\u20ac2-3/hr in city centre",
+    })
+
+    # ── 3. Taxi / Cab ─────────────────────────────────────────────────────────
+    rates = TAXI_RATES.get(city_l, TAXI_RATES["madrid"])
+    taxi_cost_raw = rates["base"] + drive_dist * rates["per_km"] + drive_min * rates["per_min"]
+    taxi_cost = max(rates["min_fare"], taxi_cost_raw)
+    taxi_min = round(drive_min * 1.05, 1)  # slight overhead for pickup wait
+    options.append({
+        "mode": "taxi",
+        "label": "Taxi / Cab",
+        "icon": "\U0001f695",
+        "duration_minutes": taxi_min,
+        "cost_eur": round(taxi_cost, 2),
+        "cost_label": f"~\u20ac{taxi_cost:.0f}\u2013{taxi_cost * 1.15:.0f}",
+        "distance_km": round(drive_dist, 2),
+        "available": True,
+        "notes": "Uber/Bolt available in most Spain cities",
+    })
+
+    # ── 4. Public Transit ─────────────────────────────────────────────────────
+    transit_info = TRANSIT_FARES.get(city_l, TRANSIT_FARES["madrid"])
+    transit_types_list = transit_info["transit_types"]
+    transit_label = "/".join(t.capitalize() for t in transit_types_list)
+    transit_icon = "\U0001f687" if "metro" in transit_types_list else "\U0001f68c"
+
+    transit_note = ""
+    transit_min = _transit_heuristic_time(drive_min, city_l)
+
+    if navitia_client:
+        try:
+            result = navitia_client.get_journey(origin_lat, origin_lon, dest_lat, dest_lon, hour)
+            if result:
+                transit_min = result["duration_minutes"]
+                transit_note = result.get("summary", transit_label)
+            else:
+                transit_note = f"{transit_label} (schedule estimate)"
+        except Exception:
+            transit_note = f"{transit_label} (estimated)"
+    else:
+        transit_note = f"{transit_label} (estimated)"
+
+    options.append({
+        "mode": "transit",
+        "label": transit_label,
+        "icon": transit_icon,
+        "duration_minutes": round(transit_min, 1),
+        "cost_eur": transit_info["single"],
+        "cost_label": f"\u20ac{transit_info['single']:.2f}/trip",
+        "distance_km": round(road_km, 2),
+        "available": True,
+        "notes": transit_note,
+    })
+
+    # ── Recommendation ────────────────────────────────────────────────────────
+    recommended = _recommend_transport(options, road_km, city_l)
+    return {
+        "options": options,
+        "recommended_mode": recommended["mode"],
+        "recommended_label": recommended["label"],
+        "recommendation_reason": _recommendation_reason(recommended, road_km),
+    }
+
+
+def _transit_heuristic_time(drive_min: float, city: str) -> float:
+    """Estimate transit time from driving time (waiting + transfers overhead)."""
+    multiplier = 1.5 if city in _METRO_CITIES else 1.85
+    return round(drive_min * multiplier + 5, 1)  # +5 min average wait
+
+
+def _recommend_transport(options: list, road_km: float, city: str) -> dict:
+    """Pick the recommended transport mode based on distance and city transit quality."""
+    by_mode = {o["mode"]: o for o in options}
+
+    # Very short: walking wins
+    if road_km <= 1.2:
+        return by_mode["walking"]
+
+    # Good transit cities with medium distances: transit is usually best value
+    if road_km <= 6.0 and city in _METRO_CITIES:
+        return by_mode["transit"]
+
+    # Longer distances or bus-only cities: compare taxi vs transit (time+cost score)
+    candidates = [by_mode["transit"], by_mode["taxi"]]
+    # Score: lower is better (time matters 60%, cost matters 40% — normalised)
+    def score(o):
+        return o["duration_minutes"] * 0.6 + o["cost_eur"] * 3.5
+    return min(candidates, key=score)
+
+
+def _recommendation_reason(option: dict, road_km: float) -> str:
+    m = option["mode"]
+    if m == "walking":
+        return f"Short {road_km:.1f} km — fastest and free on foot"
+    if m == "transit":
+        return "Best value — public transit saves money vs taxi at this distance"
+    if m == "taxi":
+        return "Taxi is fastest given transit wait times for this route"
+    if m == "driving":
+        return "Own car is cheapest if you already have one available"
+    return "Balanced option for time and cost"

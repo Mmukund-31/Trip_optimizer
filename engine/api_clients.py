@@ -518,6 +518,303 @@ class NominatimClient:
 
         return None
 
+    def search(self, query: str, city: str, limit: int = 5) -> Optional[list]:
+        """
+        Free-text address/POI search within a city (for hotel/starting-location input).
+
+        Args:
+            query: search text (e.g. "Hotel Ritz", "Puerta del Sol")
+            city:  city name to scope the search (e.g. "madrid")
+            limit: max results to return
+
+        Returns:
+            List of {lat, lon, display_name} or None
+        """
+        if not _health.is_available(self.API_NAME):
+            return None
+
+        elapsed = time.time() - self._last_call
+        if elapsed < 1.0:
+            time.sleep(1.0 - elapsed)
+
+        try:
+            params = {
+                "q": f"{query}, {city}, Spain",
+                "format": "json",
+                "limit": limit,
+                "countrycodes": "es",
+                "addressdetails": 0,
+            }
+            headers = {"User-Agent": "SmartTrip-AI/1.0 (trip-optimizer)"}
+            resp = requests.get(
+                f"{self.BASE_URL}/search",
+                params=params,
+                headers=headers,
+                timeout=_TIMEOUT,
+            )
+            resp.raise_for_status()
+            self._last_call = time.time()
+
+            results = resp.json()
+            _health.record_success(self.API_NAME)
+            return [
+                {
+                    "lat": float(r["lat"]),
+                    "lon": float(r["lon"]),
+                    "display_name": r.get("display_name", query),
+                }
+                for r in results
+            ]
+        except Exception as e:
+            logger.warning(f"Nominatim search error for '{query}': {e}")
+            _health.record_failure(self.API_NAME)
+            return None
+
+
+# ── Navitia Public Transit Client ─────────────────────────────────────────────
+
+class NavitiaClient:
+    """
+    Public transit routing via Navitia.io.
+    Free tier: 3000 req/day. Covers major Spanish cities.
+    API: https://doc.navitia.io
+
+    Coverage IDs for Spain:
+        es-mad — Madrid metro area
+        es-ct  — Catalunya (Barcelona, Girona, Tarragona)
+        es-and — Andalusia (Seville, Malaga, Granada, Cordoba)
+        es-eus — Basque Country (Bilbao, San Sebastian)
+        es-val — Valencia region
+        es-ara — Aragon (Zaragoza)
+    """
+    BASE_URL = "https://api.navitia.io/v1"
+    API_NAME = "navitia"
+    _CACHE_TTL = 30 * 60  # 30 minutes
+
+    # Map city slug → Navitia coverage ID
+    COVERAGE = {
+        "madrid":        "es-mad",
+        "barcelona":     "es-ct",
+        "seville":       "es-and",
+        "malaga":        "es-and",
+        "granada":       "es-and",
+        "cordoba":       "es-and",
+        "bilbao":        "es-eus",
+        "san sebastian": "es-eus",
+        "valencia":      "es-val",
+        "zaragoza":      "es-ara",
+    }
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self._cache: dict = {}
+
+    def get_journey(
+        self,
+        from_lat: float, from_lon: float,
+        to_lat: float, to_lon: float,
+        city: str,
+        hour: int = 9,
+    ) -> Optional[dict]:
+        """
+        Get the fastest public-transit journey between two points.
+
+        Returns:
+            {duration_minutes, summary (e.g. "Metro L1 + Bus 27")} or None
+        """
+        if not _health.is_available(self.API_NAME):
+            return None
+
+        coverage = self.COVERAGE.get(city.lower())
+        if not coverage:
+            return None  # city not covered — fall back to heuristic
+
+        cache_key = (round(from_lat, 3), round(from_lon, 3),
+                     round(to_lat, 3), round(to_lon, 3), hour)
+        cached = self._cache.get(cache_key)
+        if cached:
+            result, ts = cached
+            if time.time() - ts < self._CACHE_TTL:
+                return result
+
+        try:
+            # Navitia uses coord:{lon};{lat} format
+            from_coord = f"coord:{from_lon:.6f};{from_lat:.6f}"
+            to_coord = f"coord:{to_lon:.6f};{to_lat:.6f}"
+
+            url = f"{self.BASE_URL}/coverage/{coverage}/journeys"
+            params = {
+                "from": from_coord,
+                "to": to_coord,
+                "max_nb_journeys": 1,
+                "min_nb_journeys": 1,
+            }
+            resp = requests.get(
+                url, params=params,
+                auth=(self.api_key, ""),
+                timeout=_TIMEOUT,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+            journeys = data.get("journeys", [])
+            if not journeys:
+                _health.record_success(self.API_NAME)
+                self._cache[cache_key] = (None, time.time())
+                return None
+
+            journey = journeys[0]
+            duration_sec = journey.get("duration", 0)
+            duration_min = round(duration_sec / 60, 1)
+
+            # Build summary from sections
+            sections = journey.get("sections", [])
+            transit_sections = [s for s in sections if s.get("type") == "public_transport"]
+            if transit_sections:
+                parts = []
+                for s in transit_sections:
+                    info = s.get("display_informations", {})
+                    mode = info.get("physical_mode", "")
+                    name = info.get("label", info.get("code", ""))
+                    if mode or name:
+                        parts.append(f"{mode} {name}".strip())
+                summary = " + ".join(parts) if parts else "Public transit"
+            else:
+                summary = "Public transit"
+
+            result = {"duration_minutes": duration_min, "summary": summary}
+            _health.record_success(self.API_NAME)
+            self._cache[cache_key] = (result, time.time())
+            return result
+
+        except Exception as e:
+            logger.warning(f"Navitia error: {e}")
+            _health.record_failure(self.API_NAME)
+            return None
+
+
+# ── OpenWeatherMap Client ─────────────────────────────────────────────────────
+
+class OpenWeatherMapClient:
+    """
+    Real-time weather via OpenWeatherMap.
+    Free tier: 60 calls/min, current conditions + 5-day/3h forecast.
+    API: https://openweathermap.org/api
+    Complements Open-Meteo: adds feels_like, wind speed, weather description.
+    """
+    BASE_URL = "https://api.openweathermap.org/data/2.5"
+    API_NAME = "openweathermap"
+    _CACHE_TTL = 30 * 60  # 30 minutes
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self._cache: dict = {}  # key → (result, timestamp)
+
+    def get_current(self, lat: float, lon: float) -> Optional[dict]:
+        """
+        Fetch current weather conditions.
+
+        Returns:
+            {temp_c, feels_like_c, humidity, wind_kmh, description, icon} or None
+        """
+        if not _health.is_available(self.API_NAME):
+            return None
+
+        cache_key = ("current", round(lat, 3), round(lon, 3))
+        cached = self._cache.get(cache_key)
+        if cached:
+            result, ts = cached
+            if time.time() - ts < self._CACHE_TTL:
+                return result
+
+        try:
+            params = {
+                "lat": lat, "lon": lon,
+                "appid": self.api_key,
+                "units": "metric",
+            }
+            resp = requests.get(f"{self.BASE_URL}/weather", params=params, timeout=_TIMEOUT)
+            resp.raise_for_status()
+            data = resp.json()
+
+            main = data.get("main", {})
+            wind = data.get("wind", {})
+            weather_desc = data.get("weather", [{}])[0]
+
+            result = {
+                "temp_c": main.get("temp"),
+                "feels_like_c": main.get("feels_like"),
+                "humidity": main.get("humidity"),
+                "wind_kmh": round((wind.get("speed", 0) * 3.6), 1),
+                "description": weather_desc.get("description", ""),
+                "icon": weather_desc.get("icon", ""),
+            }
+            _health.record_success(self.API_NAME)
+            self._cache[cache_key] = (result, time.time())
+            return result
+
+        except Exception as e:
+            logger.warning(f"OpenWeatherMap current error: {e}")
+            _health.record_failure(self.API_NAME)
+            return None
+
+    def get_forecast(self, lat: float, lon: float) -> Optional[list]:
+        """
+        Fetch 5-day/3h forecast.
+
+        Returns:
+            List of {dt_iso, hour, temp_c, feels_like_c, humidity, wind_kmh,
+                     description, pop (precipitation probability 0-1)} or None
+        """
+        if not _health.is_available(self.API_NAME):
+            return None
+
+        cache_key = ("forecast", round(lat, 3), round(lon, 3))
+        cached = self._cache.get(cache_key)
+        if cached:
+            result, ts = cached
+            if time.time() - ts < self._CACHE_TTL:
+                return result
+
+        try:
+            params = {
+                "lat": lat, "lon": lon,
+                "appid": self.api_key,
+                "units": "metric",
+                "cnt": 40,  # 5 days × 8 slots/day
+            }
+            resp = requests.get(f"{self.BASE_URL}/forecast", params=params, timeout=_TIMEOUT)
+            resp.raise_for_status()
+            data = resp.json()
+
+            result = []
+            for item in data.get("list", []):
+                main = item.get("main", {})
+                wind = item.get("wind", {})
+                weather_desc = item.get("weather", [{}])[0]
+                dt_txt = item.get("dt_txt", "")
+                hour = int(dt_txt.split(" ")[1].split(":")[0]) if dt_txt else 0
+
+                result.append({
+                    "dt_iso": dt_txt,
+                    "hour": hour,
+                    "temp_c": main.get("temp"),
+                    "feels_like_c": main.get("feels_like"),
+                    "humidity": main.get("humidity"),
+                    "wind_kmh": round((wind.get("speed", 0) * 3.6), 1),
+                    "description": weather_desc.get("description", ""),
+                    "pop": item.get("pop", 0),
+                })
+
+            _health.record_success(self.API_NAME)
+            self._cache[cache_key] = (result, time.time())
+            return result
+
+        except Exception as e:
+            logger.warning(f"OpenWeatherMap forecast error: {e}")
+            _health.record_failure(self.API_NAME)
+            return None
+
 
 # ── OpenTripMap Client ────────────────────────────────────────────────────────
 
@@ -649,5 +946,15 @@ def init_api_clients() -> dict:
     if otm_key and otm_key != "your_opentripmap_key_here":
         clients["opentripmap"] = OpenTripMapClient(otm_key)
         logger.info("OpenTripMap client initialised")
+
+    owm_key = os.getenv("OPENWEATHERMAP_API_KEY", "").strip()
+    if owm_key and owm_key != "your_owm_key_here":
+        clients["openweathermap"] = OpenWeatherMapClient(owm_key)
+        logger.info("OpenWeatherMap client initialised")
+
+    navitia_key = os.getenv("NAVITIA_API_KEY", "").strip()
+    if navitia_key and navitia_key != "your_navitia_key_here":
+        clients["navitia"] = NavitiaClient(navitia_key)
+        logger.info("Navitia public transit client initialised")
 
     return clients

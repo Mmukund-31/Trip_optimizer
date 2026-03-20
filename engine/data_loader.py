@@ -212,7 +212,7 @@ class DataStore:
         If date_str + lat + lon are provided, tries Open-Meteo live weather first.
         Falls back to Excel baseline.
         """
-        # Try live weather via Open-Meteo
+        # Try live weather via Open-Meteo (UV, precip) + OpenWeatherMap (feels_like, wind, desc)
         if date_str and lat is not None and lon is not None:
             open_meteo = self._api_clients.get("open_meteo")
             if open_meteo:
@@ -220,7 +220,7 @@ class DataStore:
                 if hourly and hour in hourly:
                     from engine.api_clients import compute_live_heat_discomfort
                     h_data = hourly[hour]
-                    return {
+                    result = {
                         "temperature": h_data["temp_c"],
                         "heat_discomfort": compute_live_heat_discomfort(
                             h_data["temp_c"], h_data.get("uv_index", 3.0)
@@ -230,6 +230,31 @@ class DataStore:
                         "uv_index": h_data.get("uv_index"),
                         "precip_prob": h_data.get("precip_prob"),
                     }
+                    # Enrich with OWM feels_like, wind, description if available
+                    owm = self._api_clients.get("openweathermap")
+                    if owm:
+                        try:
+                            import datetime as _dt
+                            req_date = _dt.date.fromisoformat(date_str)
+                            days_diff = (req_date - _dt.date.today()).days
+                            if 0 <= days_diff <= 5:
+                                forecast = owm.get_forecast(lat, lon)
+                                if forecast:
+                                    # Find the closest 3h slot to requested hour
+                                    match = min(
+                                        (f for f in forecast if date_str in f.get("dt_iso", "")),
+                                        key=lambda f: abs(f["hour"] - hour),
+                                        default=None,
+                                    )
+                                    if match:
+                                        result["feels_like_c"] = match.get("feels_like_c")
+                                        result["wind_kmh"] = match.get("wind_kmh")
+                                        result["description"] = match.get("description", "")
+                                        result["precip_prob"] = match.get("pop", result.get("precip_prob"))
+                                        result["source"] = "open_meteo_live+owm"
+                        except Exception:
+                            pass  # OWM enrichment is additive — failure is non-fatal
+                    return result
 
         # Static Excel fallback
         key = (city.lower(), month, hour % 24)

@@ -61,6 +61,10 @@ CITY_CENTERS = {
     "zaragoza":      (41.6488, -0.8891),
 }
 
+# Cities with production-ready curated attraction data.
+# Add more slugs here once data is curated for additional cities.
+CURATED_CITIES = {"madrid", "barcelona", "seville"}
+
 _initialized = False
 
 
@@ -169,7 +173,10 @@ def list_cities():
             }
         city_map[slug]["attraction_count"] += 1
 
-    cities = sorted(city_map.values(), key=lambda c: c["name"])
+    cities = sorted(
+        [v for v in city_map.values() if v["slug"] in CURATED_CITIES],
+        key=lambda c: c["name"],
+    )
 
     return jsonify({
         "success": True,
@@ -191,14 +198,12 @@ def optimize():
     Request body (JSON):
         start_latitude: float
         start_longitude: float
+        start_location_label: str (optional, e.g. "Hotel Ritz")
         date: str (ISO format YYYY-MM-DD)
         attraction_ids: list of str (UUIDs)
-        preference_mode: str (comfort|fastest|balanced)
         start_hour: int (0-23, default 9)
-        travel_mode: str (driving|walking, default driving)
     """
     ensure_initialized()
-    t_start = time.perf_counter()
 
     data = request.get_json(silent=True)
     if not data:
@@ -210,9 +215,8 @@ def optimize():
             start_longitude=float(data.get("start_longitude", 0)),
             date=data.get("date", ""),
             attraction_ids=data.get("attraction_ids", []),
-            preference_mode=data.get("preference_mode", "balanced"),
             start_hour=int(data.get("start_hour", 9)),
-            travel_mode=data.get("travel_mode", "driving"),
+            start_location_label=str(data.get("start_location_label", "")),
         )
     except (TypeError, ValueError) as e:
         return jsonify({"success": False, "error": f"Invalid input: {str(e)}"}), 400
@@ -225,8 +229,7 @@ def optimize():
     cache = get_cache()
     cache_key = optimize_cache_key(
         req.start_latitude, req.start_longitude,
-        req.attraction_ids, "", req.date,
-        req.start_hour, req.preference_mode, req.travel_mode,
+        req.attraction_ids, "", req.date, req.start_hour,
     )
     cached = cache.get(cache_key)
     if cached:
@@ -254,7 +257,7 @@ def optimize():
         result = optimize_itinerary(
             req.start_latitude, req.start_longitude,
             req.attraction_ids, city, visit_date,
-            req.start_hour, req.preference_mode, req.travel_mode,
+            req.start_hour, req.start_location_label,
         )
     except Exception as e:
         return jsonify({"success": False, "error": f"Optimization failed: {str(e)}"}), 500
@@ -262,11 +265,43 @@ def optimize():
     response = result.to_dict()
     response["success"] = True
     response["city"] = city
-    response["travel_mode"] = req.travel_mode
     response["_cached"] = False
 
     cache.set(cache_key, response)
     return jsonify(response), 200
+
+
+# ═══════════════════════════════════════════════════════════
+# GET /api/geocode — Address / Hotel Search
+# ═══════════════════════════════════════════════════════════
+
+@app.route("/api/geocode", methods=["GET"])
+@rate_limit
+def geocode():
+    """
+    Free-text address/POI search within a city.
+
+    Query params:
+        q: str — search query (e.g. "Hotel Ritz")
+        city: str — city slug (e.g. "madrid")
+
+    Returns up to 5 {lat, lon, display_name} results.
+    """
+    ensure_initialized()
+    q = request.args.get("q", "").strip()
+    city = request.args.get("city", "").strip()
+    if not q or not city:
+        return jsonify({"success": False, "error": "q and city are required"}), 400
+    if len(q) < 3:
+        return jsonify({"success": True, "results": []}), 200
+
+    store = get_data_store()
+    nominatim = store._api_clients.get("nominatim")
+    if not nominatim:
+        return jsonify({"success": False, "error": "Geocoding not available"}), 503
+
+    results = nominatim.search(q, city)
+    return jsonify({"success": True, "results": results or []}), 200
 
 
 # ═══════════════════════════════════════════════════════════

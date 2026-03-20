@@ -191,6 +191,28 @@
     <div class="lg:w-80 flex-shrink-0">
       <div class="sticky top-20 space-y-5">
 
+        <!-- Starting location -->
+        <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+          <h3 class="font-semibold text-gray-700 mb-3">&#128205; Starting Location</h3>
+          <div class="relative">
+            <input type="text" id="start-location-input"
+                   placeholder="Hotel, resort or address…"
+                   class="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm pr-8
+                          focus:outline-none focus:ring-2 focus:ring-red-400"
+                   oninput="onStartLocationInput(this.value)" autocomplete="off" />
+            <div id="geocode-spinner" class="hidden absolute right-2 top-2.5 w-4 h-4 border-2 border-red-400 border-t-transparent rounded-full animate-spin"></div>
+          </div>
+          <div id="geocode-suggestions"
+               class="hidden mt-1 bg-white border border-gray-100 rounded-xl shadow-lg z-50 max-h-48 overflow-y-auto divide-y divide-gray-50">
+          </div>
+          <div id="start-location-set" class="hidden mt-2 flex items-center gap-2 text-sm text-green-600">
+            <span>&#10003;</span>
+            <span id="start-location-label" class="truncate flex-1"></span>
+            <button onclick="clearStartLocation()" class="text-gray-400 text-xs ml-auto flex-shrink-0 hover:text-gray-600">Change</button>
+          </div>
+          <p class="mt-2 text-xs text-gray-400">Or click the map to pin your start point</p>
+        </div>
+
         <!-- Selected list -->
         <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
           <h3 class="font-semibold text-gray-700 mb-3">Your selections</h3>
@@ -218,31 +240,13 @@
               <option value="12">12:00 PM</option>
             </select>
           </div>
-          <div>
-            <label class="block text-sm font-semibold text-gray-700 mb-2">Optimise for</label>
-            <div class="flex rounded-xl overflow-hidden border border-gray-200 text-sm font-medium">
-              <div class="mode-pill active flex-1 text-center py-2 px-1" data-mode="comfort"     onclick="setMode('comfort')">Comfort</div>
-              <div class="mode-pill flex-1 text-center py-2 px-1 border-l border-r border-gray-200" data-mode="balanced" onclick="setMode('balanced')">Balanced</div>
-              <div class="mode-pill flex-1 text-center py-2 px-1" data-mode="fastest"    onclick="setMode('fastest')">Fastest</div>
-            </div>
-          </div>
+          <!-- Starting location moved above the grid -->
         </div>
 
         <!-- Mini map -->
         <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
           <p class="text-xs font-semibold text-gray-500 mb-2 uppercase tracking-wide">Selected on map</p>
           <div id="planner-map"></div>
-        </div>
-
-        <!-- Travel mode -->
-        <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
-          <h3 class="block text-sm font-semibold text-gray-700 mb-2">Travel mode</h3>
-          <div class="flex rounded-xl overflow-hidden border border-gray-200 text-sm font-medium">
-            <div class="travel-pill active flex-1 text-center py-2" data-travel="driving"
-                 onclick="setTravelMode('driving')">&#128663; Driving</div>
-            <div class="travel-pill flex-1 text-center py-2 border-l border-gray-200"
-                 data-travel="walking" onclick="setTravelMode('walking')">&#128694; Walking</div>
-          </div>
         </div>
 
         <!-- Weather preview (shown after date is picked) -->
@@ -310,6 +314,19 @@
       <div id="results-map"></div>
     </div>
 
+    <!-- Trip Summary Card -->
+    <div id="trip-summary-card" class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+      <!-- injected by JS -->
+    </div>
+
+    <!-- Why This Route -->
+    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+      <h3 class="font-semibold text-gray-700 mb-4">&#129302; Why this route?</h3>
+      <ul id="why-bullets" class="space-y-2 text-sm text-gray-600">
+        <!-- injected by JS -->
+      </ul>
+    </div>
+
     <!-- Timeline -->
     <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
       <h3 class="font-semibold text-gray-700 mb-5">&#128336; Your Day Timeline</h3>
@@ -320,13 +337,18 @@
 
     <!-- Impact score -->
     <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-      <div class="flex items-center justify-between mb-5">
-        <h3 class="font-semibold text-gray-700">&#128200; Travel Impact Score</h3>
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="font-semibold text-gray-700">&#128200; Trip Stress Score</h3>
         <div class="text-right">
-          <div id="total-score" class="text-3xl font-extrabold text-gray-800"></div>
-          <div class="text-xs text-gray-400">lower = less stressful day</div>
+          <div class="flex items-baseline gap-2 justify-end">
+            <div id="stress-score-num" class="text-4xl font-extrabold"></div>
+            <div id="stress-label-badge"
+                 class="text-sm font-bold px-2 py-0.5 rounded-full"></div>
+          </div>
+          <div class="text-xs text-gray-400 mt-0.5">out of 100 — lower is better</div>
         </div>
       </div>
+      <p id="stress-summary-text" class="text-sm text-gray-500 mb-5 italic"></p>
       <div id="impact-bars" class="space-y-4">
         <!-- injected by JS -->
       </div>
@@ -345,14 +367,8 @@
       </div>
     </div>
 
-    <!-- AI Explanation -->
-    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-      <h3 class="font-semibold text-gray-700 mb-4">&#129302; Why this order?</h3>
-      <div id="explanation-text" class="text-sm text-gray-600 leading-relaxed space-y-2 bg-gray-50 rounded-xl p-4 border-l-4"
-           style="border-left-color:#C0392B;">
-        <!-- injected by JS -->
-      </div>
-    </div>
+    <!-- Computation meta (hidden visually but keeps id for JS compat) -->
+    <div id="explanation-text" class="hidden"></div>
 
   </div>
 </section>
@@ -405,8 +421,7 @@ const STATE = {
   selectedIds: new Set(),
   date: '',
   startHour: 9,
-  preferenceMode: 'comfort',
-  travelMode: 'driving',
+  startLocation: { lat: null, lon: null, label: '' },
   categoryFilter: 'all',
   optimizeResult: null,
   weatherData: [],
@@ -496,6 +511,7 @@ async function selectCity(city) {
   STATE.selectedIds.clear();
   STATE.attractions = [];
   STATE.categoryFilter = 'all';
+  STATE.startLocation = { lat: null, lon: null, label: '' };
   const cityDef = CITY_DEFAULTS[city] || { label: city };
   document.getElementById('planner-title').textContent = cityDef.label + ' — Choose Attractions';
 
@@ -525,22 +541,72 @@ async function selectCity(city) {
   }
 }
 
-// ── Preference mode ────────────────────────────────────────────────────────
+// ── Starting location geocode ──────────────────────────────────────────────
 
-function setMode(mode) {
-  STATE.preferenceMode = mode;
-  document.querySelectorAll('.mode-pill').forEach(el => {
-    el.classList.toggle('active', el.dataset.mode === mode);
-  });
+let _geocodeTimer = null;
+let _startMarker  = null;
+
+function onStartLocationInput(val) {
+  clearTimeout(_geocodeTimer);
+  if (val.length < 3) { document.getElementById('geocode-suggestions').classList.add('hidden'); return; }
+  _geocodeTimer = setTimeout(() => fetchGeocodeSuggestions(val), 400);
 }
 
-// ── Travel mode ────────────────────────────────────────────────────────────
+async function fetchGeocodeSuggestions(q) {
+  const city = STATE.selectedCity;
+  if (!city) return;
+  document.getElementById('geocode-spinner').classList.remove('hidden');
+  try {
+    const data = await apiFetch(`/api/geocode?q=${encodeURIComponent(q)}&city=${encodeURIComponent(city)}`);
+    renderGeocodeSuggestions(data.results || []);
+  } catch (_) {
+    document.getElementById('geocode-suggestions').classList.add('hidden');
+  } finally {
+    document.getElementById('geocode-spinner').classList.add('hidden');
+  }
+}
 
-function setTravelMode(mode) {
-  STATE.travelMode = mode;
-  document.querySelectorAll('.travel-pill').forEach(el => {
-    el.classList.toggle('active', el.dataset.travel === mode);
-  });
+function renderGeocodeSuggestions(results) {
+  const el = document.getElementById('geocode-suggestions');
+  if (!results.length) { el.classList.add('hidden'); return; }
+  el.innerHTML = results.map(r => {
+    const safe = r.display_name.replace(/'/g, '&#39;').slice(0, 80);
+    return `<div class="px-3 py-2 text-sm text-gray-700 cursor-pointer hover:bg-gray-50"
+                 onclick="setStartLocation(${r.lat}, ${r.lon}, '${safe}')">${safe}</div>`;
+  }).join('');
+  el.classList.remove('hidden');
+}
+
+function setStartLocation(lat, lon, label) {
+  STATE.startLocation = { lat, lon, label };
+  document.getElementById('start-location-input').value = label;
+  document.getElementById('geocode-suggestions').classList.add('hidden');
+  document.getElementById('start-location-set').classList.remove('hidden');
+  document.getElementById('start-location-label').textContent = label;
+  updatePlannerStartMarker(lat, lon);
+  updateSidebar();
+}
+
+function clearStartLocation() {
+  STATE.startLocation = { lat: null, lon: null, label: '' };
+  document.getElementById('start-location-input').value = '';
+  document.getElementById('start-location-set').classList.add('hidden');
+  if (_startMarker && plannerMap) { _startMarker.remove(); _startMarker = null; }
+  updateSidebar();
+}
+
+function updatePlannerStartMarker(lat, lon) {
+  if (!plannerMap) return;
+  if (_startMarker) _startMarker.remove();
+  _startMarker = L.marker([lat, lon], {
+    icon: L.divIcon({
+      className: '',
+      html: `<div style="background:#2C3E50;color:white;border-radius:50%;width:28px;height:28px;
+                         display:flex;align-items:center;justify-content:center;font-weight:700;
+                         font-size:11px;border:2px solid white;box-shadow:0 2px 8px rgba(0,0,0,0.4);">S</div>`,
+      iconSize: [28, 28], iconAnchor: [14, 14],
+    })
+  }).bindTooltip('Your start', { permanent: false }).addTo(plannerMap);
 }
 
 // ── Category filter ────────────────────────────────────────────────────────
@@ -642,7 +708,8 @@ function updateSidebar() {
   }
 
   const dateOk = !!document.getElementById('trip-date').value;
-  const canOptimize = n >= 3 && dateOk;
+  const hasStart = STATE.startLocation.lat !== null;
+  const canOptimize = n >= 3 && dateOk && hasStart;
 
   // Desktop button
   const btn = document.getElementById('optimize-btn');
@@ -672,11 +739,17 @@ let plannerMarkers = [];
 
 function initPlannerMap() {
   if (plannerMap) { plannerMap.remove(); plannerMap = null; }
+  if (_startMarker) { _startMarker = null; }
   const city = CITY_DEFAULTS[STATE.selectedCity] || { lat: 40.4168, lon: -3.7038 };
   plannerMap = L.map('planner-map', { zoomControl: false, attributionControl: false })
     .setView([city.lat, city.lon], 13);
   L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
     { maxZoom: 19 }).addTo(plannerMap);
+  plannerMap.on('click', e => {
+    const label = `Map pin (${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)})`;
+    document.getElementById('start-location-input').value = label;
+    setStartLocation(e.latlng.lat, e.latlng.lng, label);
+  });
 }
 
 function renderPlannerMap() {
@@ -733,23 +806,22 @@ async function fetchWeatherPreview() {
 // ── Optimise ───────────────────────────────────────────────────────────────
 
 async function runOptimize() {
-  if (STATE.selectedIds.size < 3 || !STATE.date) return;
+  if (STATE.selectedIds.size < 3 || !STATE.date || !STATE.startLocation.lat) return;
 
-  const city = STATE.selectedCity;
-  const def  = CITY_DEFAULTS[city];
+  const city  = STATE.selectedCity;
+  const start = STATE.startLocation;
+  const def   = CITY_DEFAULTS[city] || { lat: start.lat, lon: start.lon };
   const payload = {
-    start_latitude:  def.lat,
-    start_longitude: def.lon,
-    date:            STATE.date,
-    attraction_ids:  [...STATE.selectedIds],
-    preference_mode: STATE.preferenceMode,
-    start_hour:      STATE.startHour,
-    travel_mode:     STATE.travelMode,
+    start_latitude:       start.lat,
+    start_longitude:      start.lon,
+    start_location_label: start.label,
+    date:                 STATE.date,
+    attraction_ids:       [...STATE.selectedIds],
+    start_hour:           STATE.startHour,
   };
 
   setLoading(true);
   try {
-    const month = new Date(STATE.date).getMonth() + 1;
     const [result, weather] = await Promise.all([
       apiFetch('/api/optimize', { method: 'POST', body: JSON.stringify(payload) }),
       apiFetch(`/api/weather-estimate?city=${city}&date=${STATE.date}&lat=${def.lat}&lon=${def.lon}`),
@@ -768,25 +840,87 @@ async function runOptimize() {
 // ── Results rendering ──────────────────────────────────────────────────────
 
 function renderResults() {
-  const r   = STATE.optimizeResult;
-  const fmt = (m) => m.toFixed(0) + ' min';
+  const r = STATE.optimizeResult;
 
   // Top bar
   const cityDef   = CITY_DEFAULTS[STATE.selectedCity] || { label: STATE.selectedCity };
   const cityLabel = cityDef.label;
   const dateStr   = new Date(STATE.date + 'T12:00:00').toLocaleDateString('en-GB',
     { weekday: 'short', day: 'numeric', month: 'long' });
-  const modeIcon  = (r.travel_mode || STATE.travelMode) === 'walking' ? '&#128694;' : '&#128663;';
   document.getElementById('results-title').textContent = `${cityLabel} — ${dateStr}`;
   document.getElementById('results-stats').textContent =
-    `${modeIcon} ${r.permutations_evaluated} permutations · ${r.computation_time_ms.toFixed(0)}ms` +
+    `${r.permutations_evaluated} permutations · ${r.computation_time_ms.toFixed(0)}ms` +
     (r.data_sources && r.data_sources.routing !== 'static_matrix' ? ' · live routing' : '');
 
+  renderTripSummary(r);
+  renderWhyRoute(r.why_this_route || []);
   renderResultsMap(r.timeline);
   renderTimeline(r.timeline);
   renderImpactBars(r);
   renderWeather(r.itinerary_start, r.itinerary_end);
-  renderExplanation(r.explanation);
+}
+
+// ── Trip Summary Card ──────────────────────────────────────────────────────
+
+function renderTripSummary(r) {
+  const ts = r.trip_summary || {};
+  const stressColors = { Low: '#1ABC9C', Moderate: '#E67E22', High: '#E74C3C', Intense: '#8E44AD' };
+  const stressColor = stressColors[r.stress_label] || '#888';
+
+  const rec = r.overall_transport_recommendation || {};
+  const modeIcons = { walking: '&#128694;', driving: '&#128663;', taxi: '&#128661;', transit: '&#128652;' };
+  const transportLabel = rec.recommended_label
+    ? `${modeIcons[rec.recommended_mode] || ''} ${rec.recommended_label}`
+    : '&#128663; By Car';
+
+  function fmtMin(min) {
+    if (min >= 60) return `${Math.floor(min / 60)}h ${Math.round(min % 60)}m`;
+    return `${Math.round(min)}m`;
+  }
+
+  document.getElementById('trip-summary-card').innerHTML = `
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex-1 min-w-0">
+        <h3 class="font-semibold text-gray-700 mb-3">&#128205; Trip Summary</h3>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
+          <div><span class="text-gray-400 text-xs block">City</span>
+               <span class="font-semibold text-gray-800">${ts.city || '—'}</span></div>
+          <div><span class="text-gray-400 text-xs block">Transport</span>
+               <span class="font-semibold text-gray-800">${transportLabel}</span></div>
+          <div><span class="text-gray-400 text-xs block">Stops</span>
+               <span class="font-semibold text-gray-800">${ts.num_stops || '—'} attractions</span></div>
+          <div><span class="text-gray-400 text-xs block">Total trip</span>
+               <span class="font-semibold text-gray-800">${fmtMin(ts.total_trip_time_min || 0)}</span></div>
+          <div><span class="text-gray-400 text-xs block">Travel time</span>
+               <span class="font-semibold text-gray-800">${fmtMin(ts.total_travel_time_min || 0)}</span></div>
+          <div><span class="text-gray-400 text-xs block">Visiting time</span>
+               <span class="font-semibold text-gray-800">${fmtMin(ts.total_visit_time_min || 0)}</span></div>
+        </div>
+      </div>
+      <div class="flex flex-col items-center text-center min-w-[96px]">
+        <div class="text-5xl font-extrabold" style="color:${stressColor};">${r.stress_score || 0}</div>
+        <div class="mt-1 text-xs font-bold px-3 py-1 rounded-full text-white"
+             style="background:${stressColor};">${r.stress_label || 'Low'}</div>
+        <div class="text-xs text-gray-400 mt-1">stress score</div>
+      </div>
+    </div>
+    ${r.stress_summary ? `<p class="mt-4 text-sm text-gray-500 italic border-t border-gray-100 pt-3">${r.stress_summary}</p>` : ''}
+    ${rec.recommendation_reason ? `<p class="mt-2 text-xs text-green-600 font-semibold">&#9989; ${rec.recommendation_reason}</p>` : ''}
+    ${ts.start_point ? `<p class="mt-2 text-xs text-gray-400">&#128205; From: ${ts.start_point}</p>` : ''}
+  `;
+}
+
+// ── Why This Route ──────────────────────────────────────────────────────────
+
+function renderWhyRoute(bullets) {
+  const el = document.getElementById('why-bullets');
+  if (!bullets || bullets.length === 0) {
+    el.innerHTML = '<li class="text-gray-400 italic">No explanation available.</li>';
+    return;
+  }
+  el.innerHTML = bullets.map(b =>
+    `<li class="flex gap-2"><span class="text-red-400 font-bold mt-0.5">•</span><span>${b}</span></li>`
+  ).join('');
 }
 
 // ── Results map ────────────────────────────────────────────────────────────
@@ -795,7 +929,9 @@ let resultsMap = null;
 
 function renderResultsMap(timeline) {
   if (resultsMap) { resultsMap.remove(); resultsMap = null; }
-  const def = CITY_DEFAULTS[STATE.selectedCity] || { lat: 40.4168, lon: -3.7038 };
+  const sl  = STATE.startLocation;
+  const def = (sl.lat !== null) ? { lat: sl.lat, lon: sl.lon } : (CITY_DEFAULTS[STATE.selectedCity] || { lat: 40.4168, lon: -3.7038 });
+  const startLabel = sl.label || 'Start Location';
 
   resultsMap = L.map('results-map').setView([def.lat, def.lon], 14);
   L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
@@ -813,7 +949,7 @@ function renderResultsMap(timeline) {
                          border:2px solid white;box-shadow:0 2px 8px rgba(0,0,0,0.4);">S</div>`,
       iconSize: [28,28], iconAnchor: [14,14],
     })
-  }).bindPopup('<b>Start Location</b>').addTo(resultsMap);
+  }).bindPopup(`<b>${startLabel}</b>`).addTo(resultsMap);
 
   timeline.forEach((leg, i) => {
     const a = STATE.attractions.find(x => x.id === leg.attraction_id);
@@ -842,20 +978,61 @@ function renderResultsMap(timeline) {
   resultsMap.fitBounds(L.latLngBounds(coords).pad(0.18));
 }
 
+// ── Transport options card (per leg) ──────────────────────────────────────
+
+function renderTransportOptions(transport) {
+  if (!transport || !transport.options || !transport.options.length) return '';
+  const opts = transport.options;
+  const recommended = transport.recommended_mode;
+  const cards = opts.map(o => {
+    const isRec = o.mode === recommended;
+    const border = isRec
+      ? 'border-2 border-green-400 bg-green-50'
+      : 'border border-gray-100 bg-white';
+    return `
+    <div class="flex-1 min-w-[72px] rounded-xl p-1.5 text-center ${border} relative">
+      ${isRec ? '<div class="absolute -top-2 left-1/2 -translate-x-1/2 text-xs bg-green-500 text-white px-1.5 rounded-full font-bold leading-tight">Best</div>' : ''}
+      <div class="text-base mb-0.5">${o.icon}</div>
+      <div class="text-xs font-semibold text-gray-700 leading-tight">${o.label}</div>
+      <div class="text-xs text-gray-500">${Math.round(o.duration_minutes)} min</div>
+      <div class="text-xs font-bold text-gray-800">${o.cost_label}</div>
+    </div>`;
+  }).join('');
+  return `<div class="flex gap-1.5 mt-1 pt-2 border-t border-gray-100">${cards}</div>`;
+}
+
 // ── Timeline ───────────────────────────────────────────────────────────────
 
 function renderTimeline(timeline) {
   const el = document.getElementById('timeline-list');
   const def = CITY_DEFAULTS[STATE.selectedCity] || {};
 
+  const badgeColor = {
+    crowd:    { Low: '#1ABC9C', Moderate: '#E67E22', High: '#E74C3C' },
+    comfort:  { Comfortable: '#1ABC9C', Warm: '#F39C12', Hot: '#E74C3C', 'Very Hot': '#8E44AD' },
+    traffic:  { Light: '#1ABC9C', Moderate: '#E67E22', Heavy: '#E74C3C' },
+  };
+
   el.innerHTML = timeline.map((leg, i) => {
     const score = leg.impact_score.total_score;
     const col   = score < 0.3 ? '#1ABC9C' : score < 0.5 ? '#E67E22' : '#C0392B';
-    const pct   = Math.min(score / 1.0 * 100, 100).toFixed(0);
+
+    const crowd   = leg.crowd_level || '';
+    const comfort = leg.comfort_level || '';
+    const traffic = leg.traffic_burden || '';
+    const note    = leg.note || '';
+
+    const crowdCol   = badgeColor.crowd[crowd] || '#888';
+    const comfortCol = badgeColor.comfort[comfort] || '#888';
+    const trafficCol = badgeColor.traffic[traffic] || '#888';
+
+    function pill(label, color) {
+      return `<span class="inline-block px-2 py-0.5 rounded-full text-white text-xs font-semibold" style="background:${color};">${label}</span>`;
+    }
 
     return `
-    <div class="flex gap-4 pb-4 border-b border-gray-100 last:border-0">
-      <div class="stop-badge text-white" style="background:${col};">${i+1}</div>
+    <div class="flex gap-4 pb-5 border-b border-gray-100 last:border-0">
+      <div class="stop-badge text-white flex-shrink-0" style="background:${col};">${i+1}</div>
       <div class="flex-1 min-w-0">
         <div class="text-xs text-gray-400 mb-1">
           Travel from <span class="font-medium text-gray-600">${leg.travel_from}</span>
@@ -864,15 +1041,15 @@ function renderTimeline(timeline) {
         </div>
         <div class="font-semibold text-gray-800 text-sm mb-1">${leg.attraction_name}</div>
         <div class="text-xs text-gray-500 mb-2">
-          &#9201; ${leg.visit_start} &ndash; ${leg.visit_end}
-          &bull; ${leg.visit_duration_min} min visit
+          &#9201; Visit ${leg.visit_start} &ndash; ${leg.visit_end} &bull; ${leg.visit_duration_min} min
         </div>
-        <div class="flex items-center gap-2">
-          <div class="flex-1 bg-gray-100 rounded-full h-1.5">
-            <div class="impact-bar h-1.5 rounded-full" style="width:${pct}%;background:${col};"></div>
-          </div>
-          <span class="text-xs font-semibold" style="color:${col};">stress ${score.toFixed(3)}</span>
+        <div class="flex flex-wrap gap-1.5 mb-2">
+          ${crowd   ? pill('&#128101; ' + crowd + ' crowds', crowdCol) : ''}
+          ${comfort ? pill('&#127774; ' + comfort, comfortCol) : ''}
+          ${traffic ? pill('&#128663; ' + traffic + ' traffic', trafficCol) : ''}
         </div>
+        ${note ? `<p class="text-xs text-gray-500 italic mb-2">${note}</p>` : ''}
+        ${renderTransportOptions(leg.transport_options)}
       </div>
     </div>`;
   }).join('');
@@ -881,12 +1058,23 @@ function renderTimeline(timeline) {
 // ── Impact bars ────────────────────────────────────────────────────────────
 
 function renderImpactBars(r) {
-  const el    = document.getElementById('total-score');
   const bars  = document.getElementById('impact-bars');
   const total = r.total_impact_score;
   const comp  = r.impact_breakdown.components;
 
-  el.textContent = total.toFixed(3);
+  // Stress score badge
+  const stressColors = { Low: '#1ABC9C', Moderate: '#E67E22', High: '#E74C3C', Intense: '#8E44AD' };
+  const stressColor = stressColors[r.stress_label] || '#888';
+  const numEl = document.getElementById('stress-score-num');
+  const badgeEl = document.getElementById('stress-label-badge');
+  const summaryEl = document.getElementById('stress-summary-text');
+  if (numEl) { numEl.textContent = r.stress_score || 0; numEl.style.color = stressColor; }
+  if (badgeEl) {
+    badgeEl.textContent = r.stress_label || '';
+    badgeEl.style.background = stressColor;
+    badgeEl.style.color = 'white';
+  }
+  if (summaryEl) summaryEl.textContent = r.stress_summary || '';
 
   const items = [
     { key: 'traffic',    label: 'Traffic',    color: '#C0392B', icon: '&#128663;' },
@@ -902,7 +1090,7 @@ function renderImpactBars(r) {
     <div>
       <div class="flex justify-between text-sm mb-1">
         <span class="font-medium text-gray-700">${item.icon} ${item.label}</span>
-        <span class="text-gray-500">${val.toFixed(3)} &bull; ${pct}%</span>
+        <span class="text-gray-500">${pct}% of total stress</span>
       </div>
       <div class="w-full bg-gray-100 rounded-full h-3">
         <div class="impact-bar h-3 rounded-full" style="width:${pct}%;background:${item.color};"></div>
@@ -950,8 +1138,6 @@ function renderExplanation(text) {
 // ── Init ───────────────────────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
-  setMode('comfort');
-  setTravelMode('driving');
   navigate('landing');
   loadCities();  // Fetch all cities from API and render landing cards
 });

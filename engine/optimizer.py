@@ -16,17 +16,22 @@ import time as time_module
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from engine.data_loader import get_data_store
-from engine.travel_estimator import estimate_travel_time, estimate_travel_matrix
+from engine.travel_estimator import estimate_travel_time, estimate_travel_matrix, estimate_all_transport_modes
 from engine.impact_score import (
     compute_crowd_factor,
     compute_traffic_volatility,
     compute_heat_impact,
     compute_leg_impact_score,
     compute_itinerary_score,
+    stress_label_from_avg,
+    stress_summary_from_components,
+    crowd_level_label,
+    comfort_level_label,
+    traffic_burden_label,
+    per_stop_note,
 )
 
 # City center coordinates used for a single weather fetch per optimisation run.
-# Using the city center avoids one HTTP call per attraction; weather is uniform within a city.
 CITY_WEATHER_COORDS = {
     "madrid":        (40.4168, -3.7038),
     "barcelona":     (41.3851,  2.1734),
@@ -77,8 +82,23 @@ class ItineraryLeg:
         self.visit_duration_min: float = 0
         self.impact_score: dict = {}
         self.travel_details: dict = {}
+        self.transport_options: dict = {}  # multi-modal comparison for this leg
+        # Store origin coords for transport options computation
+        self.origin_lat: float = 0
+        self.origin_lon: float = 0
+        self.dest_lat: float = 0
+        self.dest_lon: float = 0
 
     def to_dict(self) -> dict:
+        raw_crowd = self.impact_score.get("raw_crowd", 0)
+        raw_heat = self.impact_score.get("raw_heat", 0)
+        raw_traffic = self.impact_score.get("raw_traffic", 0)
+        visit_hour = self.visit_start.hour if self.visit_start else 9
+
+        cl = crowd_level_label(raw_crowd)
+        comfort = comfort_level_label(raw_heat)
+        tb = traffic_burden_label(raw_traffic)
+
         return {
             "attraction_id": self.attraction_id,
             "attraction_name": self.attraction_name,
@@ -91,6 +111,13 @@ class ItineraryLeg:
             "visit_end": self.visit_end.strftime("%H:%M") if self.visit_end else None,
             "visit_duration_min": round(self.visit_duration_min),
             "impact_score": self.impact_score,
+            # Per-stop human guidance
+            "crowd_level": cl,
+            "comfort_level": comfort,
+            "traffic_burden": tb,
+            "note": per_stop_note(cl, tb, comfort, visit_hour),
+            # Multi-modal transport comparison
+            "transport_options": self.transport_options,
         }
 
 
@@ -111,6 +138,13 @@ class OptimizationResult:
         self.explanation: str = ""
         self.data_sources: dict = {}
         self.all_scores: List[dict] = []
+        # Enriched output
+        self.stress_score: float = 0
+        self.stress_label: str = ""
+        self.stress_summary: str = ""
+        self.why_this_route: List[str] = []
+        self.trip_summary: dict = {}
+        self.overall_transport_recommendation: dict = {}
 
     def to_dict(self) -> dict:
         return {
@@ -127,6 +161,13 @@ class OptimizationResult:
             "computation_time_ms": round(self.computation_time_ms, 1),
             "explanation": self.explanation,
             "data_sources": self.data_sources,
+            # Enriched output
+            "stress_score": self.stress_score,
+            "stress_label": self.stress_label,
+            "stress_summary": self.stress_summary,
+            "why_this_route": self.why_this_route,
+            "trip_summary": self.trip_summary,
+            "overall_transport_recommendation": self.overall_transport_recommendation,
         }
 
 
@@ -139,19 +180,20 @@ def simulate_timeline(
     city: str,
     date: datetime,
     start_hour: int = 9,
-    preference_mode: str = "balanced",
-    travel_mode: str = "driving",
     precomputed_matrix: Optional[dict] = None,
     location_index_map: Optional[dict] = None,
 ) -> Tuple[List[ItineraryLeg], dict]:
     """
     Simulate a complete itinerary timeline for a given attraction ordering.
 
+    Always uses driving mode for path quality; per-leg multi-modal options computed post-optimization.
+
     Args:
         precomputed_matrix: NxN travel time/distance matrix (from estimate_travel_matrix).
-                            location_index_map maps (lat_rounded, lon_rounded) → index.
         location_index_map: Dict mapping attraction_id → index in precomputed_matrix.
     """
+    travel_mode = "driving"
+
     store = get_data_store()
     month = date.month
     day_name = date.strftime("%A")
@@ -180,7 +222,6 @@ def simulate_timeline(
         # ── Travel Phase ──
         current_hour = current_time.hour
 
-        # Use pre-computed matrix values if available
         if (precomputed_matrix is not None and
                 location_index_map is not None and
                 current_id in location_index_map and
@@ -189,7 +230,7 @@ def simulate_timeline(
             j = location_index_map[attr_id]
             travel_minutes = precomputed_matrix["time"][i][j]
             travel_distance = precomputed_matrix["distance"][i][j]
-            traffic_index = 0.3  # approximate for scoring
+            traffic_index = 0.3
             origin_zone = store.get_zone_for_coords(city, current_lat, current_lon)
             dest_zone = store.get_zone_for_coords(city, attr["latitude"], attr["longitude"])
             travel = {
@@ -201,7 +242,6 @@ def simulate_timeline(
                 "source": precomputed_matrix.get("source", "matrix"),
             }
         else:
-            # Live or static estimate
             travel = estimate_travel_time(
                 current_lat, current_lon,
                 attr["latitude"], attr["longitude"],
@@ -214,6 +254,11 @@ def simulate_timeline(
         leg.travel_distance_km = travel["distance_km"]
         leg.travel_end = current_time + timedelta(minutes=travel_minutes)
         leg.travel_details = travel
+        # Store coords for transport options computation (post-optimization)
+        leg.origin_lat = current_lat
+        leg.origin_lon = current_lon
+        leg.dest_lat = attr["latitude"]
+        leg.dest_lon = attr["longitude"]
 
         # ── Visit Phase ──
         leg.visit_start = leg.travel_end
@@ -225,8 +270,6 @@ def simulate_timeline(
         arrival_hour = leg.visit_start.hour
         traffic_index = travel["traffic_index"]
 
-        # Get weather — use city-center coords so the cache key is always the same,
-        # avoiding one HTTP call per attraction per permutation.
         city_center = CITY_WEATHER_COORDS.get(city.lower())
         w_lat = city_center[0] if city_center else current_lat
         w_lon = city_center[1] if city_center else current_lon
@@ -236,7 +279,6 @@ def simulate_timeline(
         crowd_factor = compute_crowd_factor(attr, arrival_hour)
         traffic_vol = compute_traffic_volatility(traffic_index, current_hour)
 
-        # Event congestion check
         event_mult = store.get_event_congestion_multiplier(
             city, travel.get("dest_zone", "Central"), day_name
         )
@@ -246,7 +288,7 @@ def simulate_timeline(
 
         score = compute_leg_impact_score(
             traffic_index, heat_impact, crowd_factor, traffic_vol,
-            preference_mode
+            "fastest"
         )
         leg.impact_score = score
         leg_scores.append(score)
@@ -272,22 +314,23 @@ def optimize_itinerary(
     city: str,
     date: datetime,
     start_hour: int = 9,
-    preference_mode: str = "balanced",
-    travel_mode: str = "driving",
-) -> OptimizationResult:
+    start_location_label: str = "",
+) -> "OptimizationResult":
     """
     Main optimization function.
     Pre-fetches ORS travel matrix, then evaluates all permutations.
+    After finding the best route, enriches each leg with multi-modal transport options.
 
     Args:
-        start_lat, start_lon: Starting location (hotel, etc.)
+        start_lat, start_lon: Starting location (user's hotel/address)
         attraction_ids: List of attraction IDs to visit (3-7)
         city: City name
         date: Date of visit
         start_hour: Start time (hour, default 9)
-        preference_mode: "comfort", "fastest", or "balanced"
-        travel_mode: "driving" or "walking"
+        start_location_label: Human-readable label for the starting point
     """
+    travel_mode = "driving"  # Always optimise with driving for best path quality
+
     t_start = time_module.perf_counter()
     store = get_data_store()
 
@@ -311,8 +354,7 @@ def optimize_itinerary(
         valid_ids = valid_ids[:7]
         n = 7
 
-    # ── Pre-fetch travel matrix (critical for API efficiency) ─────────────────
-    # Build location list: start + all attractions
+    # ── Pre-fetch travel matrix ───────────────────────────
     day_type = "weekend" if date.weekday() >= 5 else "weekday"
     month = date.month
 
@@ -328,32 +370,27 @@ def optimize_itinerary(
     matrix_result = estimate_travel_matrix(
         all_locations, city, start_hour, day_type, month, travel_mode
     )
-
-    # Build index map: attraction_id → matrix row/column index
     location_index_map = {loc["_id"]: i for i, loc in enumerate(all_locations)}
-
     data_sources = {"routing": matrix_result.get("source", "static")}
 
-    # ── Pre-fetch weather once using city center (one HTTP call, shared by all legs) ──
-    # Weather within a city is effectively uniform — no need for per-attraction lat/lon.
+    # Pre-warm weather cache
     date_str = date.strftime("%Y-%m-%d")
     _city_center = CITY_WEATHER_COORDS.get(city.lower(), (start_lat, start_lon))
     store.get_weather(city, month, start_hour, date_str, _city_center[0], _city_center[1])
 
-    # ── Evaluate all permutations ──────────────────────────────────────────────
+    # ── Evaluate all permutations ─────────────────────────
     all_perms = list(itertools.permutations(valid_ids))
     num_perms = len(all_perms)
 
     best_score = float("inf")
     best_legs = None
     best_itinerary_score = None
-    best_perm = None
     all_scores = []
 
     for perm in all_perms:
         legs, itin_score = simulate_timeline(
             start_lat, start_lon,
-            list(perm), city, date, start_hour, preference_mode, travel_mode,
+            list(perm), city, date, start_hour,
             precomputed_matrix=matrix_result,
             location_index_map=location_index_map,
         )
@@ -368,11 +405,10 @@ def optimize_itinerary(
             best_score = total
             best_legs = legs
             best_itinerary_score = itin_score
-            best_perm = perm
 
     t_end = time_module.perf_counter()
 
-    # Determine weather source — check if we fetched live data during pre-fetch
+    # Determine weather source
     city_center = CITY_WEATHER_COORDS.get(city.lower(), (start_lat, start_lon))
     sample_weather = store.get_weather(city, month, start_hour, date_str,
                                        city_center[0], city_center[1])
@@ -398,86 +434,156 @@ def optimize_itinerary(
         result.total_visit_time = sum(leg.visit_duration_min for leg in best_legs)
         result.total_impact_score = best_itinerary_score["total_score"]
         result.impact_breakdown = best_itinerary_score
-        result.itinerary_start = best_legs[0].travel_start.strftime("%H:%M")
-        result.itinerary_end = best_legs[-1].visit_end.strftime("%H:%M")
 
         all_scores.sort(key=lambda x: x["total_score"])
         result.all_scores = all_scores
 
-        result.explanation = _generate_explanation(
-            best_legs, best_itinerary_score, all_scores, preference_mode,
-            city, date, travel_mode
+        result.itinerary_start = best_legs[0].travel_start.strftime("%H:%M")
+        result.itinerary_end = best_legs[-1].visit_end.strftime("%H:%M")
+
+        # ── Enriched output ────────────────────────────────
+        avg = best_itinerary_score["avg_score"]
+        result.stress_score = round(avg * 100, 1)
+        result.stress_label = stress_label_from_avg(avg)
+        result.stress_summary = stress_summary_from_components(
+            best_itinerary_score["components"], "fastest"
         )
+        result.why_this_route = _generate_why_bullets(
+            best_legs, best_itinerary_score, all_scores, city, date
+        )
+
+        # ── Compute multi-modal transport options for each leg ──
+        from engine.travel_estimator import estimate_all_transport_modes
+        navitia = store._api_clients.get("navitia")
+        for leg in best_legs:
+            if leg.origin_lat and leg.dest_lat:
+                leg.transport_options = estimate_all_transport_modes(
+                    leg.origin_lat, leg.origin_lon,
+                    leg.dest_lat, leg.dest_lon,
+                    city, leg.travel_start.hour, day_type, month,
+                    navitia_client=navitia,
+                )
+
+        result.overall_transport_recommendation = _overall_transport_recommendation(best_legs)
+
+        # Rebuild timeline after transport options are set
+        result.timeline = [leg.to_dict() for leg in best_legs]
+
+        total_trip = result.total_travel_time + result.total_visit_time
+        result.trip_summary = {
+            "city": city.capitalize(),
+            "start_point": start_location_label or f"{start_lat:.4f}, {start_lon:.4f}",
+            "num_stops": len(best_legs),
+            "total_trip_time_min": round(total_trip, 1),
+            "total_travel_time_min": round(result.total_travel_time, 1),
+            "total_visit_time_min": round(result.total_visit_time, 1),
+            "route_stress_label": result.stress_label,
+            "transport": result.overall_transport_recommendation.get("recommended_mode", "mixed"),
+        }
+
+        # Backward-compat explanation string
+        result.explanation = "\n".join(f"• {b}" for b in result.why_this_route)
 
     return result
 
 
-def _generate_explanation(
+def _generate_why_bullets(
     legs: List[ItineraryLeg],
     score: dict,
     all_scores: list,
-    preference_mode: str,
     city: str,
     date: datetime,
-    travel_mode: str = "driving",
-) -> str:
-    """Generate a human-readable explanation of the optimization result."""
+) -> List[str]:
+    """Generate a list of human-readable bullets explaining the optimised route."""
     store = get_data_store()
     n = len(legs)
     total_perms = len(all_scores)
+    bullets = []
 
-    best_total = all_scores[0]["total_score"] if all_scores else 0
-    worst_total = all_scores[-1]["total_score"] if all_scores else 0
-    improvement = ((worst_total - best_total) / worst_total * 100) if worst_total > 0 else 0
+    # 1. Improvement vs worst permutation
+    if total_perms > 1:
+        best_total = all_scores[0]["total_score"]
+        worst_total = all_scores[-1]["total_score"]
+        improvement = ((worst_total - best_total) / worst_total * 100) if worst_total > 0 else 0
+        if improvement >= 5:
+            bullets.append(
+                f"Evaluated {total_perms} possible orderings — "
+                f"this route reduces trip stress by {improvement:.0f}% vs the worst option"
+            )
+        else:
+            bullets.append(f"Evaluated {total_perms} possible orderings — all routes are similar in stress")
 
-    route_names = " → ".join(leg.attraction_name for leg in legs)
-
-    insights = []
-
-    # Check heat avoidance
+    # 2. Heat / outdoor timing
     weather = store.get_weather(city, date.month, 14)
     if weather["heat_discomfort"] >= 0.4:
         outdoor_legs = [l for l in legs if store.get_attraction(
-            l.attraction_id).get("category") == "outdoor"]
+            l.attraction_id).get("category") in ("outdoor", "landmark")]
         if outdoor_legs:
             earliest_outdoor = min(l.visit_start.hour for l in outdoor_legs)
-            if earliest_outdoor < 11:
-                insights.append(
-                    f"Outdoor attractions scheduled in morning to avoid afternoon heat ({weather['temperature']:.0f}°C at 2 PM)")
+            if earliest_outdoor < 12:
+                bullets.append(
+                    f"Outdoor visits scheduled in the morning to avoid afternoon heat "
+                    f"({weather['temperature']:.0f}°C expected at 2 PM)"
+                )
+            else:
+                bullets.append("Indoor venues prioritised during the hottest part of the day")
 
-    # Check crowd avoidance
+    # 3. Crowd avoidance
+    avoided = []
     for leg in legs:
         attr = store.get_attraction(leg.attraction_id)
         peak_hours = attr.get("peak_hours", [])
-        if leg.visit_start.hour not in peak_hours and peak_hours:
-            insights.append(
-                f"{leg.attraction_name} scheduled outside peak hours ({peak_hours})")
-            break
+        if peak_hours and leg.visit_start.hour not in peak_hours:
+            avoided.append(leg.attraction_name)
+    if avoided:
+        names = ", ".join(avoided[:2])
+        bullets.append(f"Avoids peak crowd windows at {names}")
 
-    # Check traffic avoidance
+    # 4. Rush-hour travel avoidance
     rush_legs = [l for l in legs if 7 <= l.travel_start.hour <= 9 or 17 <= l.travel_start.hour <= 20]
     non_rush = n - len(rush_legs)
-    if non_rush > len(rush_legs):
-        insights.append(f"{non_rush}/{n} travel segments avoid rush hour")
+    if non_rush > 0:
+        bullets.append(f"{non_rush} of {n} travel segments avoid rush-hour traffic")
 
-    mode_label = "on foot" if travel_mode == "walking" else "by car"
-    insights_text = "\n".join(f"  • {i}" for i in insights) if insights else "  • Standard optimization applied"
+    # 5. Geographic compactness / backtracking
+    total_dist = sum(l.travel_distance_km for l in legs)
+    if total_dist > 0:
+        bullets.append(
+            f"Total travel distance: {total_dist:.1f} km — "
+            f"route minimises backtracking between stops"
+        )
 
-    explanation = f"""Optimized {n}-stop itinerary for {city.capitalize()} on {date.strftime('%B %d, %Y')} ({preference_mode} mode, {mode_label}).
+    # 6. Transport mode note
+    bullets.append("Route optimised for fastest path quality — per-stop transport options shown below")
 
-Route: {route_names}
+    return bullets
 
-Evaluated {total_perms} possible orderings.
-This route scores {best_total:.3f} (best) vs {worst_total:.3f} (worst) — {improvement:.1f}% stress reduction.
 
-Total travel: {sum(l.travel_duration_min for l in legs):.0f} min | Total visiting: {sum(l.visit_duration_min for l in legs):.0f} min
+def _overall_transport_recommendation(legs: List["ItineraryLeg"]) -> dict:
+    """Determine the single best transport mode for the whole trip based on per-leg recommendations."""
+    mode_counts: dict = {}
+    for leg in legs:
+        opts = leg.transport_options
+        if not opts:
+            continue
+        mode = opts.get("recommended_mode", "driving")
+        mode_counts[mode] = mode_counts.get(mode, 0) + 1
 
-Key optimizations:
-{insights_text}
+    if not mode_counts:
+        return {"recommended_mode": "driving", "recommended_label": "Own Car",
+                "recommendation_reason": "Default — no leg data available"}
 
-Impact breakdown: Traffic={score['components']['traffic']:.3f}, Heat={score['components']['heat']:.3f}, Crowds={score['components']['crowd']:.3f}, Volatility={score['components']['volatility']:.3f}"""
-
-    return explanation
+    top_mode = max(mode_counts, key=lambda m: mode_counts[m])
+    # Pull label/reason from the first leg that matches
+    for leg in legs:
+        if leg.transport_options.get("recommended_mode") == top_mode:
+            return {
+                "recommended_mode": top_mode,
+                "recommended_label": leg.transport_options.get("recommended_label", top_mode),
+                "recommendation_reason": leg.transport_options.get("recommendation_reason", ""),
+                "mode_counts": mode_counts,
+            }
+    return {"recommended_mode": top_mode, "mode_counts": mode_counts}
 
 
 def _factorial(n: int) -> int:

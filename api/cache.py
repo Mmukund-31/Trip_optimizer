@@ -157,11 +157,10 @@ def weather_cache_key(city, month, hour, date_str=None):
     return CacheStore.make_key("weather", city, month, hour, date_str or "")
 
 
-def optimize_cache_key(start_lat, start_lon, attraction_ids, city, date_str, start_hour, preference_mode, travel_mode="driving"):
+def optimize_cache_key(start_lat, start_lon, attraction_ids, city, date_str, start_hour):
     return CacheStore.make_key("optimize",
                                round(start_lat, 4), round(start_lon, 4),
-                               sorted(attraction_ids), city, date_str, start_hour,
-                               preference_mode, travel_mode)
+                               sorted(attraction_ids), city, date_str, start_hour)
 
 
 def routing_cache_key(origin_lat, origin_lon, dest_lat, dest_lon, mode="driving"):
